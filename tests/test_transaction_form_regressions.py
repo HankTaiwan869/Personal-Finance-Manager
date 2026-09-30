@@ -50,7 +50,9 @@ def test_create_form_uses_unsigned_values_and_activity_signs(qtbot, db, monkeypa
     assert not view.amount.isEnabled()
     assert view.amount.value() == 0
 
-    view.kind.setCurrentIndex(view.kind.findData(TransactionKind.POSITION_RECONCILIATION))
+    view.kind.setCurrentIndex(
+        view.kind.findData(TransactionKind.POSITION_RECONCILIATION)
+    )
     assert view.shares.value() == 12
     assert not view.amount.isEnabled()
     assert view.amount.value() == 0

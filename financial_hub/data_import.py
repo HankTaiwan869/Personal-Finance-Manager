@@ -57,7 +57,9 @@ def _read_sqlite_rows(path: Path) -> list[_ImportRow]:
     except ValidationError:
         raise
     except sqlite3.Error as error:
-        raise ValidationError(f"The SQLite database could not be read: {error}") from error
+        raise ValidationError(
+            f"The SQLite database could not be read: {error}"
+        ) from error
 
 
 def _read_excel_rows(path: Path) -> list[_ImportRow]:
@@ -89,7 +91,9 @@ def _read_excel_rows(path: Path) -> list[_ImportRow]:
     except ValidationError:
         raise
     except Exception as error:
-        raise ValidationError(f"The Excel workbook could not be read: {error}") from error
+        raise ValidationError(
+            f"The Excel workbook could not be read: {error}"
+        ) from error
     finally:
         if workbook is not None:
             workbook.close()
@@ -100,7 +104,9 @@ def _read_rows(path: Path) -> list[_ImportRow]:
         return _read_excel_rows(path)
     if path.suffix.lower() in {".db", ".sqlite", ".sqlite3"}:
         return _read_sqlite_rows(path)
-    raise ValidationError("Choose an Excel (.xlsx) or SQLite (.db, .sqlite, .sqlite3) file.")
+    raise ValidationError(
+        "Choose an Excel (.xlsx) or SQLite (.db, .sqlite, .sqlite3) file."
+    )
 
 
 def _parse_date(value: object, row_id: object) -> date:

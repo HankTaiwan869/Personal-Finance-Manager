@@ -24,6 +24,7 @@ from sqlalchemy import select
 
 from ...models import Portfolio, Security, TransactionKind
 from ...services.transactions import TransactionInput, create_transaction
+from ..dialogs.info import InfoDialog
 
 
 class TransactionsView(QScrollArea):
@@ -78,6 +79,9 @@ class TransactionsView(QScrollArea):
 
         actions = QHBoxLayout()
         actions.addStretch()
+        info_button = QPushButton("Help")
+        info_button.clicked.connect(self.show_info)
+        actions.addWidget(info_button)
         save = QPushButton("Save Transaction")
         save.setObjectName("primary")
         save.clicked.connect(self.save)
@@ -86,6 +90,18 @@ class TransactionsView(QScrollArea):
         layout.addStretch()
         self.reload_context()
         self._kind_changed()
+
+    def show_info(self) -> None:
+        InfoDialog(
+            "Select a portfolio, enter an exact security symbol, and choose an activity and trade date.\n\n"
+            "Buy / Sell: enter shares and amount as non-negative whole numbers.\n"
+            "Dividend: enter the paid amount; shares do not apply.\n"
+            "Reinvested Dividend: enter added shares; cash flow is zero and dividend income is unchanged.\n"
+            "Opening Position: enter existing shares and their initial investment amount.\n"
+            "Position Reconciliation: enter legacy shares; this is for legacy logs without shares info.\n\n"
+            "Click Save Transaction to save the entry.",
+            self,
+        ).exec()
 
     @staticmethod
     def _number() -> QDoubleSpinBox:

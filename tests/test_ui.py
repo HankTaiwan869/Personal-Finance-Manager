@@ -31,9 +31,7 @@ def test_main_window_navigation_includes_personal_finance_and_keeps_indexes(qtbo
 def test_transaction_table_model():
     from financial_hub.ui.models import TransactionTableModel
 
-    model = TransactionTableModel(
-        [(42, "2025-01-01", "Core", "2330", "BUY", 10, -100)]
-    )
+    model = TransactionTableModel([(42, "2025-01-01", "Core", "2330", "BUY", 10, -100)])
     assert model.rowCount() == 1
     assert model.columnCount() == 6
     assert model.index(0, 0).data() == "2025-01-01"

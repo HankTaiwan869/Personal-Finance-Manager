@@ -53,9 +53,7 @@ def test_fresh_database_uses_simplified_v1_schema(tmp_path):
                 "SELECT name FROM sqlite_master WHERE type = 'table'"
             )
         }
-        assert {"portfolios", "securities", "transactions", "quotes"}.issubset(
-            tables
-        )
+        assert {"portfolios", "securities", "transactions", "quotes"}.issubset(tables)
         assert {"schema_meta", "import_runs", "transaction_audit"}.isdisjoint(tables)
 
         transaction_columns = {

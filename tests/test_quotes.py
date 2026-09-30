@@ -151,9 +151,7 @@ def test_new_market_date_preserves_previous_quote_row(db):
         quotes = list(session.scalars(select(Quote)))
     assert len(quotes) == 2
     previous = next(quote for quote in quotes if quote.market_date == old_market_date)
-    current = next(
-        quote for quote in quotes if quote.market_date == date(2025, 1, 3)
-    )
+    current = next(quote for quote in quotes if quote.market_date == date(2025, 1, 3))
     assert previous.id == old_quote_id
     assert previous.close == Decimal("99.00")
     assert previous.refresh_cycle_date == old_refresh_cycle_date

@@ -27,16 +27,16 @@ def test_refresh_blocks_overlap_and_allows_another_attempt(
         "financial_hub.ui.main_window.get_finmind_token", lambda: "test-token"
     )
     warnings = []
-    monkeypatch.setattr(
-        QMessageBox, "warning", lambda *args: warnings.append(args[2])
-    )
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[2]))
     calls = []
 
     def refresh(*args):
         calls.append(args)
         if outcome == "error":
             raise RuntimeError("Request failed")
-        failures = (("0050", "Provider unavailable"),) if outcome == "partial_failure" else ()
+        failures = (
+            (("0050", "Provider unavailable"),) if outcome == "partial_failure" else ()
+        )
         return RefreshResult(("2330",), failures)
 
     monkeypatch.setattr("financial_hub.ui.main_window.refresh_prices", refresh)

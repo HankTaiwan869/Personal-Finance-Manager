@@ -21,9 +21,7 @@ class RefreshResult:
 
 def _decimal_close(value: object) -> Decimal:
     try:
-        close = Decimal(str(value)).quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
-        )
+        close = Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     except (InvalidOperation, ValueError, TypeError) as error:
         raise ProviderError(
             "The quote provider returned a malformed closing price."
@@ -66,9 +64,8 @@ def refresh_prices(
     portfolio_id: int | None = None,
 ) -> RefreshResult:
     with factory() as session:
-        query = (
-            select(Security)
-            .join(Transaction, Transaction.security_id == Security.id)
+        query = select(Security).join(
+            Transaction, Transaction.security_id == Security.id
         )
         if portfolio_id is None:
             query = query.join(

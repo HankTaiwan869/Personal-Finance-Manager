@@ -41,9 +41,7 @@ class SelectionIndicatorHeader(QHeaderView):
         selected_rows = selection_model.selectedRows()
         return "✓" if any(index.row() == row for index in selected_rows) else ""
 
-    def paintSection(
-        self, painter: QPainter, rect: QRect, logical_index: int
-    ) -> None:
+    def paintSection(self, painter: QPainter, rect: QRect, logical_index: int) -> None:
         if not rect.isValid():
             return
 
@@ -53,9 +51,7 @@ class SelectionIndicatorHeader(QHeaderView):
         option.section = logical_index
         option.text = ""
         option.state &= ~QStyle.StateFlag.State_HasFocus
-        self.style().drawControl(
-            QStyle.ControlElement.CE_Header, option, painter, self
-        )
+        self.style().drawControl(QStyle.ControlElement.CE_Header, option, painter, self)
 
         indicator = self.indicator_text(logical_index)
         if not indicator:

@@ -158,9 +158,7 @@ class ProjectionView(QScrollArea):
             for values, label in zip(scenarios, labels, strict=True):
                 rounded_values = [
                     int(
-                        Decimal(str(value)).quantize(
-                            Decimal(1), rounding=ROUND_HALF_UP
-                        )
+                        Decimal(str(value)).quantize(Decimal(1), rounding=ROUND_HALF_UP)
                     )
                     for value in values
                 ]

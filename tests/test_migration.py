@@ -49,9 +49,7 @@ def test_bootstrap_syncs_finmind_without_importing_a_legacy_file(db, monkeypatch
     bootstrap_new_database(factory)
 
     with factory() as session:
-        security = session.scalar(
-            select(Security).where(Security.symbol == "00692")
-        )
+        security = session.scalar(select(Security).where(Security.symbol == "00692"))
         assert security is not None
         security_id = security.id
         securities = list(
@@ -63,9 +61,12 @@ def test_bootstrap_syncs_finmind_without_importing_a_legacy_file(db, monkeypatch
         assert securities[0].exchange == "twse"
         assert securities[0].security_type == "etf"
 
-        assert session.scalar(
-            select(Portfolio).where(Portfolio.name == "Imported portfolio")
-        ) is None
+        assert (
+            session.scalar(
+                select(Portfolio).where(Portfolio.name == "Imported portfolio")
+            )
+            is None
+        )
 
 
 def test_sqlite_import_does_not_create_security_duplicates(db, tmp_path):
@@ -89,9 +90,10 @@ def test_sqlite_import_does_not_create_security_duplicates(db, tmp_path):
     assert result.imported_rows == 2
 
     with factory() as session:
-        assert session.scalar(
-            select(Security.id).where(Security.symbol == "00692")
-        ) is not None
+        assert (
+            session.scalar(select(Security.id).where(Security.symbol == "00692"))
+            is not None
+        )
 
 
 def test_excel_import_uses_the_same_transaction_pipeline(db, tmp_path):

@@ -30,6 +30,7 @@ from ...services.personal_finance import (
     upsert_annual_snapshot,
     upsert_monthly_record,
 )
+from ..dialogs.info import InfoDialog
 
 MONTH_NAMES = (
     "January",
@@ -73,7 +74,10 @@ def _amount(value: object) -> int | None:
     try:
         value_text = str(value).replace(",", "").strip()
         value_decimal = Decimal(value_text)
-        if not value_decimal.is_finite() or value_decimal != value_decimal.to_integral_value():
+        if (
+            not value_decimal.is_finite()
+            or value_decimal != value_decimal.to_integral_value()
+        ):
             return None
         return int(value_decimal)
     except (InvalidOperation, TypeError, ValueError):
@@ -150,6 +154,9 @@ class PersonalFinanceView(QWidget):
         self.year_selector.valueChanged.connect(self._monthly_year_changed)
         toolbar.addWidget(self.year_selector)
         toolbar.addStretch()
+        info_button = QPushButton("Help")
+        info_button.clicked.connect(self.show_monthly_info)
+        toolbar.addWidget(info_button)
         self.monthly_save_button = QPushButton("Save Monthly Records")
         self.monthly_save_button.setObjectName("primary")
         self.monthly_save_button.clicked.connect(self.save_monthly)
@@ -230,6 +237,9 @@ class PersonalFinanceView(QWidget):
         add_year.clicked.connect(self.add_year)
         toolbar.addWidget(add_year)
         toolbar.addStretch()
+        info_button = QPushButton("Help")
+        info_button.clicked.connect(self.show_yearly_info)
+        toolbar.addWidget(info_button)
         self.yearly_save_button = QPushButton("Save Yearly Log")
         self.yearly_save_button.setObjectName("primary")
         self.yearly_save_button.clicked.connect(self.save_yearly)
@@ -241,7 +251,7 @@ class PersonalFinanceView(QWidget):
         self.yearly_table.setHorizontalHeaderLabels(
             (
                 "Year",
-                "Current Assets",
+                "Assets",
                 "Investment",
                 "Debt",
                 "Net Worth",
@@ -265,6 +275,22 @@ class PersonalFinanceView(QWidget):
         self.yearly_table.itemChanged.connect(self._yearly_cell_changed)
         layout.addWidget(self.yearly_table, 1)
         self.tabs.addTab(tab, "Yearly Log")
+
+    def show_monthly_info(self) -> None:
+        InfoDialog(
+            '"Income" stands for earnings from the last month or rather budget for this month.\n'
+            '"Spending" stands for spendings from this month.\n\n'
+            "Click Save Monthly Records to save your changes.",
+            self,
+        ).exec()
+
+    def show_yearly_info(self) -> None:
+        InfoDialog(
+            "Update time: end of year.\n\n"
+            "Assets include cash and any current assets (e.g. insurance plans).\n"
+            "Investment refers to the total value of all investment portfolios.",
+            self,
+        ).exec()
 
     def reload(self) -> None:
         if not self._monthly_dirty:
@@ -362,12 +388,14 @@ class PersonalFinanceView(QWidget):
         value = None if income is None or expenditure is None else income - expenditure
         item = self.monthly_table.item(row, 3)
         item.setText(_display_amount(value))
-        item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        item.setTextAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
 
     def _monthly_cell_changed(self, item: QTableWidgetItem) -> None:
         if (
             self._loading
-            or item.row() >= len(MONTH_NAMES) # to exclude the total row
+            or item.row() >= len(MONTH_NAMES)  # to exclude the total row
             or item.column() not in (1, 2)
         ):
             return
@@ -377,7 +405,9 @@ class PersonalFinanceView(QWidget):
 
     def _update_monthly_summary(self) -> None:
         incomes = [_amount(_cell_text(self.monthly_table, row, 1)) for row in range(12)]
-        expenditures = [_amount(_cell_text(self.monthly_table, row, 2)) for row in range(12)]
+        expenditures = [
+            _amount(_cell_text(self.monthly_table, row, 2)) for row in range(12)
+        ]
         income_values = [value for value in incomes if value is not None]
         expenditure_values = [value for value in expenditures if value is not None]
         # final total row
@@ -494,8 +524,14 @@ class PersonalFinanceView(QWidget):
         self._update_yearly_calculated(item.row())
 
     def _update_yearly_calculated(self, row: int) -> None:
-        values = [_amount(_cell_text(self.yearly_table, row, column)) for column in (1, 2, 3)]
-        net_worth = None if any(value is None for value in values) else values[0] + values[1] - values[2]
+        values = [
+            _amount(_cell_text(self.yearly_table, row, column)) for column in (1, 2, 3)
+        ]
+        net_worth = (
+            None
+            if any(value is None for value in values)
+            else values[0] + values[1] - values[2]
+        )
         self.yearly_table.item(row, 4).setText(_display_amount(net_worth))
         year = int(_cell_text(self.yearly_table, row, 0) or 0)
         income, expenditure = self._annual_totals(year)
@@ -505,10 +541,7 @@ class PersonalFinanceView(QWidget):
     def _annual_totals(self, year: int) -> tuple[int | None, int | None]:
         with self.factory() as session:
             summary = calculate_yearly_summary(session, year)
-        return (
-            summary.income,
-            summary.expenditure
-        )
+        return (summary.income, summary.expenditure)
 
     def save_yearly(self) -> None:
         parsed: list[_YearlyRow] = []
