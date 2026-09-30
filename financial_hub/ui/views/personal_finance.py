@@ -4,10 +4,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QUrl, pyqtSignal
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -132,6 +136,7 @@ class PersonalFinanceView(QWidget):
         self._monthly_dirty = False
         self._yearly_dirty = False
         self._monthly_loaded_year = _current_year()
+        self.monthly_chart_dialog = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 12, 20)
@@ -154,6 +159,9 @@ class PersonalFinanceView(QWidget):
         self.year_selector.valueChanged.connect(self._monthly_year_changed)
         toolbar.addWidget(self.year_selector)
         toolbar.addStretch()
+        chart_button = QPushButton("View Chart")
+        chart_button.clicked.connect(self.show_monthly_chart)
+        toolbar.addWidget(chart_button)
         info_button = QPushButton("Help")
         info_button.clicked.connect(self.show_monthly_info)
         toolbar.addWidget(info_button)
@@ -224,18 +232,20 @@ class PersonalFinanceView(QWidget):
 
         self.tabs.addTab(tab, "Monthly Income & Spending")
 
+    def show_monthly_chart(self) -> None:
+        if self.monthly_chart_dialog is None:
+            self.monthly_chart_dialog = MonthlyChartDialog(
+                self.factory, self.year_selector.value(), self
+            )
+        self.monthly_chart_dialog.reload()
+        self.monthly_chart_dialog.show()
+        self.monthly_chart_dialog.raise_()
+        self.monthly_chart_dialog.activateWindow()
+
     def _build_yearly_tab(self) -> None:
         tab = QWidget()
         layout = QVBoxLayout(tab)
         toolbar = QHBoxLayout()
-        toolbar.addWidget(QLabel("Year"))
-        self.new_year_selector = QSpinBox()
-        self.new_year_selector.setRange(1900, 2200)
-        self.new_year_selector.setValue(_current_year())
-        toolbar.addWidget(self.new_year_selector)
-        add_year = QPushButton("Add Year")
-        add_year.clicked.connect(self.add_year)
-        toolbar.addWidget(add_year)
         toolbar.addStretch()
         info_button = QPushButton("Help")
         info_button.clicked.connect(self.show_yearly_info)
@@ -279,7 +289,7 @@ class PersonalFinanceView(QWidget):
     def show_monthly_info(self) -> None:
         InfoDialog(
             '"Income" stands for earnings from the last month or rather budget for this month.\n'
-            '"Spending" stands for spendings from this month.\n\n'
+            '"Spending" stands for spending from this month.\n\n'
             "Click Save Monthly Records to save your changes.",
             self,
         ).exec()
@@ -365,7 +375,7 @@ class PersonalFinanceView(QWidget):
             years = {row.year for row in yearly if row.year}
             years.update(_monthly_row(record).year for record in monthly_records)
             years.add(_current_year())
-            self._set_yearly_rows(sorted(years))
+            self._set_yearly_rows(range(min(years), _current_year() + 1))
             for row in yearly:
                 index = self._yearly_row_index(row.year)
                 if index < 0:
@@ -459,7 +469,10 @@ class PersonalFinanceView(QWidget):
         return True
 
     def save_monthly(self) -> None:
-        self._persist_monthly(emit=True)
+        if self._persist_monthly(emit=True):
+            QMessageBox.information(
+                self, "Monthly records", "Monthly records saved successfully."
+            )
 
     def _set_yearly_rows(self, years: Iterable[int]) -> None:
         self.yearly_table.blockSignals(True)
@@ -478,20 +491,6 @@ class PersonalFinanceView(QWidget):
                     self.yearly_table.setItem(row, column, item)
         finally:
             self.yearly_table.blockSignals(False)
-
-    def add_year(self) -> None:
-        year = self.new_year_selector.value()
-        if self._yearly_row_index(year) >= 0:
-            self.yearly_table.setCurrentCell(self._yearly_row_index(year), 1)
-            return
-        insert_at = self.yearly_table.rowCount()
-        for row in range(self.yearly_table.rowCount()):
-            if int(_cell_text(self.yearly_table, row, 0)) > year:
-                insert_at = row
-                break
-        self._insert_yearly_row(insert_at, year)
-        self._yearly_dirty = True
-        self.yearly_table.setCurrentCell(insert_at, 1)
 
     def _insert_yearly_row(self, row: int, year: int) -> None:
         self.yearly_table.blockSignals(True)
@@ -579,11 +578,156 @@ class PersonalFinanceView(QWidget):
         self.data_changed.emit()
 
     def _refresh_yearly_calculations(self, year: int) -> None:
+        if year > _current_year():
+            return
+        first_year = int(_cell_text(self.yearly_table, 0, 0))
+        for missing_year in reversed(range(year, first_year)):
+            self._insert_yearly_row(0, missing_year)
         row = self._yearly_row_index(year)
-        if row < 0:
-            row = self.yearly_table.rowCount()
-            self._insert_yearly_row(row, year)
         self._update_yearly_calculated(row)
+
+
+class MonthlyChartDialog(QDialog):
+    def __init__(self, session_factory, year: int, parent=None) -> None:
+        super().__init__(parent)
+        import plotly
+        from PyQt6.QtWebEngineWidgets import QWebEngineView
+
+        self.factory = session_factory
+        self.setWindowTitle("Monthly Income & Spending")
+        self.setModal(False)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        self.setMinimumSize(760, 520)
+        self.resize(1100, 700)
+        layout = QVBoxLayout(self)
+        controls = QHBoxLayout()
+        controls.addWidget(QLabel("Time"))
+        self.horizon = QComboBox()
+        self.horizon.addItems(("Choose year", "Past three years"))
+        controls.addWidget(self.horizon)
+        self.year = QSpinBox()
+        self.year.setRange(1900, 2200)
+        self.year.setValue(year)
+        self.year.setKeyboardTracking(False)
+        controls.addWidget(self.year)
+        controls.addStretch()
+        self.income_toggle = QCheckBox("Income")
+        self.spending_toggle = QCheckBox("Spending")
+        for checkbox in (self.income_toggle, self.spending_toggle):
+            checkbox.setChecked(True)
+            controls.addWidget(checkbox)
+            checkbox.toggled.connect(self.reload)
+        layout.addLayout(controls)
+        self.chart = QWebEngineView()
+        layout.addWidget(self.chart, 1)
+        plotly_dir = Path(plotly.__file__).resolve().parent / "package_data"
+        self._plotly_base_url = QUrl.fromLocalFile(f"{plotly_dir}/")
+        self.horizon.currentIndexChanged.connect(self.reload)
+        self.year.valueChanged.connect(self.reload)
+
+    def reload(self) -> None:
+        import plotly.graph_objects as go
+        import plotly.io as pio
+
+        specific_year = self.horizon.currentIndex() == 0
+        self.year.setVisible(specific_year)
+        if specific_year:
+            months = [(self.year.value(), month) for month in range(1, 13)]
+        else:
+            now = datetime.now().astimezone()
+            end_month = now.year * 12 + now.month - 1
+            months = [
+                (index // 12, index % 12 + 1)
+                for index in range(end_month - 35, end_month + 1)
+            ]
+        with self.factory() as session:
+            rows = {
+                (record.year, record.month): _monthly_row(record)
+                for record in list_monthly_records(session)
+                if (record.year, record.month) in months
+            }
+        labels = [f"{year}-{month:02d}" for year, month in months]
+        figure = go.Figure()
+        for name, field, checkbox, color in (
+            ("Income", "income", self.income_toggle, "#14b8a6"),
+            ("Spending", "expenditure", self.spending_toggle, "#fb923c"),
+        ):
+            figure.add_bar(
+                x=labels,
+                y=[
+                    getattr(rows[month], field) if month in rows else None
+                    for month in months
+                ],
+                name=name,
+                visible=checkbox.isChecked(),
+                marker_color=color,
+                hovertemplate="%{x}<br>NT$ %{y:,.0f}<extra>%{fullData.name}</extra>",
+            )
+        figure.update_layout(
+            template="plotly_white",
+            barmode="group",
+            bargap=0.25,
+            bargroupgap=0.08,
+            barcornerradius=4,
+            font={
+                "family": "Segoe UI, Arial, sans-serif",
+                "size": 13,
+                "color": "#475569",
+            },
+            paper_bgcolor="#f8fafc",
+            plot_bgcolor="#ffffff",
+            title={
+                "text": "Income & Spending",
+                "x": 0.04,
+                "font": {"size": 22, "color": "#0f172a"},
+            },
+            hoverlabel={
+                "bgcolor": "#0f172a",
+                "bordercolor": "#0f172a",
+                "font": {"color": "#ffffff", "size": 13},
+            },
+            hovermode="x unified",
+            margin={"l": 80, "r": 40, "t": 90, "b": 80},
+            legend={
+                "orientation": "h",
+                "y": 1.02,
+                "x": 1,
+                "xanchor": "right",
+                "itemclick": False,
+                "itemdoubleclick": False,
+            },
+        )
+        figure.update_xaxes(
+            title_text="Month",
+            type="category",
+            tickangle=-45,
+            showgrid=False,
+            showline=True,
+            linecolor="#e2e8f0",
+            tickfont={"size": 12, "color": "#64748b"},
+            tickvals=labels,
+            ticktext=[
+                MONTH_NAMES[month - 1][:3]
+                if specific_year
+                else f"{MONTH_NAMES[month - 1][:3]} {year}"
+                for year, month in months
+            ],
+        )
+        figure.update_yaxes(
+            title_text="TWD",
+            tickformat=",.0f",
+            gridcolor="#c3ceda",
+            griddash="dot",
+            zerolinecolor="#e2e8f0",
+            rangemode="tozero",
+        )
+        html = pio.to_html(
+            figure,
+            full_html=True,
+            include_plotlyjs=False,
+            config={"displaylogo": False, "responsive": True},
+        ).replace("</head>", '<script src="plotly.min.js"></script></head>')
+        self.chart.setHtml(html, self._plotly_base_url)
 
 
 __all__ = ["PersonalFinanceView"]
