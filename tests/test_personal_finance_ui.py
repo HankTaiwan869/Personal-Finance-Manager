@@ -3,15 +3,23 @@ from __future__ import annotations
 from datetime import datetime
 from unittest.mock import patch
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWidgets import QCheckBox, QMessageBox, QPushButton, QSpinBox
+from PyQt6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QMessageBox,
+    QPushButton,
+    QSpinBox,
+)
 
 from financial_hub.services.personal_finance import (
-    AnnualFinanceInput,
+    FinancialStatementInput,
+    FinancialStatementItemInput,
     MonthlyFinanceInput,
-    list_annual_snapshots,
+    create_financial_statement,
+    list_financial_statements,
     list_monthly_records,
-    upsert_annual_snapshot,
     upsert_monthly_record,
 )
 from financial_hub.ui.views.personal_finance import (
@@ -21,12 +29,36 @@ from financial_hub.ui.views.personal_finance import (
 )
 
 
-def test_personal_finance_view_has_two_tabs_and_preserves_blank_vs_zero(qtbot, db):
+def statement_input(year, cash=500, investment=800, debt=100):
+    return FinancialStatementInput(
+        year,
+        (
+            FinancialStatementItemInput("asset", "Cash", cash),
+            FinancialStatementItemInput("asset", "Investment", investment),
+            FinancialStatementItemInput("debt", "Debt", debt),
+        ),
+    )
+
+
+def test_personal_finance_view_has_three_tabs_and_preserves_blank_vs_zero(qtbot, db):
     _engine, factory, _ids = db
     view = PersonalFinanceView(factory)
     qtbot.addWidget(view)
 
-    assert view.tabs.count() == 2
+    assert view.tabs.count() == 3
+    assert view.tabs.tabText(1) == "Yearly Summary"
+    assert view.tabs.tabText(2) == "Financial Statement"
+    assert (
+        view.yearly_table.editTriggers() == QAbstractItemView.EditTrigger.NoEditTriggers
+    )
+    assert all(
+        not view.yearly_table.item(row, column).flags() & Qt.ItemFlag.ItemIsEditable
+        for row in range(view.yearly_table.rowCount())
+        for column in range(7)
+    )
+    assert view.statement_table.rowCount() == 0
+    assert view.statement_add_button.isEnabled()
+    assert not view.statement_view_button.isEnabled()
     assert view.monthly_table.rowCount() == 13
     assert view.yearly_table.columnCount() == 7
 
@@ -37,7 +69,7 @@ def test_personal_finance_view_has_two_tabs_and_preserves_blank_vs_zero(qtbot, d
     assert view.monthly_table.item(1, 2).text() == ""
 
 
-def test_personal_finance_view_saves_monthly_and_annual_entries(qtbot, db):
+def test_personal_finance_view_saves_monthly_and_refreshes_read_only_summary(qtbot, db):
     _engine, factory, _ids = db
     view = PersonalFinanceView(factory)
     qtbot.addWidget(view)
@@ -59,33 +91,23 @@ def test_personal_finance_view_saves_monthly_and_annual_entries(qtbot, db):
 
     row = view._yearly_row_index(2024)
     assert row >= 0
-    view.yearly_table.item(row, 1).setText("500")
-    view.yearly_table.item(row, 2).setText("800")
-    view.yearly_table.item(row, 3).setText("100")
-    assert view.yearly_table.item(row, 4).text() == "1,200"
-    view.save_yearly()
-
     with factory() as session:
-        annual = list_annual_snapshots(session)
-    assert annual[0].total_asset_excluding_investment == 500
-    assert annual[0].total_portfolio_value == 800
-    assert annual[0].total_debt == 100
+        assert list_financial_statements(session) == []
+    assert view.yearly_table.item(row, 1).text() == ""
     assert view.yearly_table.item(row, 5).text() == "100"
     assert view.yearly_table.item(row, 6).text() == "40"
 
 
-def test_yearly_log_shows_continuous_years_through_current_year(qtbot, db):
+def test_yearly_summary_shows_continuous_years_through_current_year(qtbot, db):
     _engine, factory, _ids = db
     current_year = _current_year()
     with factory.begin() as session:
         upsert_monthly_record(
             session, MonthlyFinanceInput(current_year - 4, 1, 100, 40)
         )
-        upsert_annual_snapshot(
-            session, AnnualFinanceInput(current_year - 2, 500, 800, 100)
-        )
-        upsert_annual_snapshot(
-            session, AnnualFinanceInput(current_year + 1, 600, 900, 100)
+        create_financial_statement(session, statement_input(current_year - 2))
+        create_financial_statement(
+            session, statement_input(current_year + 1, 600, 900, 100)
         )
     view = PersonalFinanceView(factory)
     qtbot.addWidget(view)
@@ -103,35 +125,36 @@ def test_yearly_log_shows_continuous_years_through_current_year(qtbot, db):
     )
 
 
-def test_saving_earlier_monthly_year_preserves_existing_yearly_edits(qtbot, db):
+def test_saving_earlier_monthly_year_extends_summary_without_creating_statements(
+    qtbot, db
+):
     _engine, factory, _ids = db
     view = PersonalFinanceView(factory)
     qtbot.addWidget(view)
-
-    original_year = _current_year()
-    new_year = original_year - 2
-
-    original_row = view._yearly_row_index(original_year)
-    assert original_row >= 0
-
-    edited_item = view.yearly_table.item(original_row, 1)
-    assert edited_item is not None
-
-    edited_item.setText("123")
-
+    new_year = _current_year() - 2
     view.year_selector.setValue(new_year)
     with patch.object(QMessageBox, "information"):
         view.save_monthly()
-
     assert view._yearly_row_index(new_year) >= 0
     assert view._yearly_row_index(new_year + 1) >= 0
+    with factory() as session:
+        assert list_financial_statements(session) == []
 
-    original_row = view._yearly_row_index(original_year)
-    assert original_row >= 0
 
-    preserved_item = view.yearly_table.item(original_row, 1)
-    assert preserved_item is not None
-    assert preserved_item.text() == "123"
+def test_reload_preserves_unsaved_monthly_values_and_refreshes_statement_summary(
+    qtbot, db
+):
+    _engine, factory, _ids = db
+    view = PersonalFinanceView(factory)
+    qtbot.addWidget(view)
+    view.monthly_table.item(0, 1).setText("123")
+    with factory.begin() as session:
+        create_financial_statement(session, statement_input(_current_year() - 1))
+    view.reload()
+    assert view.monthly_table.item(0, 1).text() == "123"
+    assert view._monthly_dirty
+    assert view.statement_table.rowCount() == 1
+    assert view.yearly_table.item(0, 1).text() == "500"
 
 
 def test_invalid_monthly_save_does_not_show_success(qtbot, db):

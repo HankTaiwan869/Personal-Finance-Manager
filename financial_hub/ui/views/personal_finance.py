@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from platformdirs import user_downloads_path
 from PyQt6.QtCore import Qt, QUrl, pyqtSignal
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -26,13 +26,17 @@ from PyQt6.QtWidgets import (
 )
 
 from ...services.personal_finance import (
-    AnnualFinanceInput,
     MonthlyFinanceInput,
-    calculate_yearly_summary,
-    list_annual_snapshots,
+    calculate_financial_statement,
+    list_financial_statements,
     list_monthly_records,
-    upsert_annual_snapshot,
+    list_yearly_finance_rows,
     upsert_monthly_record,
+)
+from ..dialogs.financial_statement import (
+    FinancialStatementEditorDialog,
+    FinancialStatementViewDialog,
+    export_statement_pdf,
 )
 from ..dialogs.info import InfoDialog
 
@@ -64,14 +68,6 @@ class _MonthlyRow:
     expenditure: int | None
 
 
-@dataclass(frozen=True)
-class _YearlyRow:
-    year: int
-    total_asset: int | None
-    portfolio_value: int | None
-    debt: int | None
-
-
 def _amount(value: object) -> int | None:
     if value is None or value == "":
         return None
@@ -97,15 +93,6 @@ def _monthly_row(record: object) -> _MonthlyRow:
     )
 
 
-def _yearly_row(record: object) -> _YearlyRow:
-    return _YearlyRow(
-        int(record.year),  # type: ignore[attr-defined]
-        _amount(record.total_asset_excluding_investment),  # type: ignore[attr-defined]
-        _amount(record.total_portfolio_value),  # type: ignore[attr-defined]
-        _amount(record.total_debt),  # type: ignore[attr-defined]
-    )
-
-
 def _cell_text(table: QTableWidget, row: int, column: int) -> str:
     item = table.item(row, column)
     return "" if item is None else item.text().strip()
@@ -125,7 +112,7 @@ def _display_amount(value: int | None) -> str:
 
 
 class PersonalFinanceView(QWidget):
-    """Small two-tab editor for monthly cash flow and yearly asset values."""
+    """Monthly cash flow, read-only yearly summary, and saved statements."""
 
     data_changed = pyqtSignal()
 
@@ -134,9 +121,9 @@ class PersonalFinanceView(QWidget):
         self.factory = session_factory
         self._loading = False
         self._monthly_dirty = False
-        self._yearly_dirty = False
         self._monthly_loaded_year = _current_year()
         self.monthly_chart_dialog = None
+        self.statement_windows = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 12, 20)
@@ -146,6 +133,7 @@ class PersonalFinanceView(QWidget):
 
         self._build_monthly_tab()
         self._build_yearly_tab()
+        self._build_financial_statement_tab()
         self.reload()
 
     def _build_monthly_tab(self) -> None:
@@ -247,13 +235,6 @@ class PersonalFinanceView(QWidget):
         layout = QVBoxLayout(tab)
         toolbar = QHBoxLayout()
         toolbar.addStretch()
-        info_button = QPushButton("Help")
-        info_button.clicked.connect(self.show_yearly_info)
-        toolbar.addWidget(info_button)
-        self.yearly_save_button = QPushButton("Save Yearly Log")
-        self.yearly_save_button.setObjectName("primary")
-        self.yearly_save_button.clicked.connect(self.save_yearly)
-        toolbar.addWidget(self.yearly_save_button)
         layout.addLayout(toolbar)
         layout.addSpacing(16)
 
@@ -269,11 +250,7 @@ class PersonalFinanceView(QWidget):
                 "Spending",
             )
         )
-        self.yearly_table.setEditTriggers(
-            QAbstractItemView.EditTrigger.DoubleClicked
-            | QAbstractItemView.EditTrigger.EditKeyPressed
-            | QAbstractItemView.EditTrigger.SelectedClicked
-        )
+        self.yearly_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.yearly_table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectItems
         )
@@ -282,9 +259,8 @@ class PersonalFinanceView(QWidget):
             QHeaderView.ResizeMode.Stretch
         )
         self.yearly_table.setAlternatingRowColors(True)
-        self.yearly_table.itemChanged.connect(self._yearly_cell_changed)
         layout.addWidget(self.yearly_table, 1)
-        self.tabs.addTab(tab, "Yearly Log")
+        self.tabs.addTab(tab, "Yearly Summary")
 
     def show_monthly_info(self) -> None:
         InfoDialog(
@@ -294,19 +270,18 @@ class PersonalFinanceView(QWidget):
             self,
         ).exec()
 
-    def show_yearly_info(self) -> None:
-        InfoDialog(
-            "Update time: end of year.\n\n"
-            "Assets include cash and any current assets (e.g. insurance plans).\n"
-            "Investment refers to the total value of all investment portfolios.",
-            self,
-        ).exec()
-
     def reload(self) -> None:
         if not self._monthly_dirty:
             self.reload_monthly()
-        if not self._yearly_dirty:
-            self.reload_yearly()
+        self.reload_yearly()
+        self.reload_financial_statements()
+        for window in self.statement_windows.values():
+            window.reload()
+        if (
+            self.monthly_chart_dialog is not None
+            and self.monthly_chart_dialog.isVisible()
+        ):
+            self.monthly_chart_dialog.reload()
 
     def _monthly_year_changed(self, year: int) -> None:
         if self._monthly_dirty:
@@ -364,30 +339,28 @@ class PersonalFinanceView(QWidget):
             self._loading = False
 
     def reload_yearly(self) -> None:
-        if self._loading:
-            return
-        self._loading = True
-        try:
-            with self.factory() as session:
-                records = list(list_annual_snapshots(session))
-                monthly_records = list(list_monthly_records(session))
-            yearly = [_yearly_row(record) for record in records]
-            years = {row.year for row in yearly if row.year}
-            years.update(_monthly_row(record).year for record in monthly_records)
-            years.add(_current_year())
-            self._set_yearly_rows(range(min(years), _current_year() + 1))
-            for row in yearly:
-                index = self._yearly_row_index(row.year)
-                if index < 0:
-                    continue
-                self._set_yearly_amount(index, 1, row.total_asset)
-                self._set_yearly_amount(index, 2, row.portfolio_value)
-                self._set_yearly_amount(index, 3, row.debt)
-            for index in range(self.yearly_table.rowCount()):
-                self._update_yearly_calculated(index)
-            self._yearly_dirty = False
-        finally:
-            self._loading = False
+        with self.factory() as session:
+            rows = list_yearly_finance_rows(session)
+        self.yearly_table.setRowCount(len(rows))
+        for index, row in enumerate(rows):
+            values = (
+                str(row.year),
+                *(
+                    _display_amount(value)
+                    for value in (
+                        row.assets,
+                        row.investment,
+                        row.debt,
+                        row.net_worth,
+                        row.summary.income,
+                        row.summary.expenditure,
+                    )
+                ),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.yearly_table.setItem(index, column, item)
 
     def _set_monthly_amount(self, row: int, column: int, value: int | None) -> None:
         self.monthly_table.item(row, column).setText(_display_amount(value))
@@ -463,7 +436,7 @@ class PersonalFinanceView(QWidget):
         self._monthly_dirty = False
         self._monthly_loaded_year = year
         self._update_monthly_summary()
-        self._refresh_yearly_calculations(year)
+        self.reload()
         if emit:
             self.data_changed.emit()
         return True
@@ -474,117 +447,132 @@ class PersonalFinanceView(QWidget):
                 self, "Monthly records", "Monthly records saved successfully."
             )
 
-    def _set_yearly_rows(self, years: Iterable[int]) -> None:
-        self.yearly_table.blockSignals(True)
-        try:
-            self.yearly_table.setRowCount(0)
-            for year in years:
-                row = self.yearly_table.rowCount()
-                self.yearly_table.insertRow(row)
-                year_item = QTableWidgetItem(str(year))
-                year_item.setFlags(year_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                self.yearly_table.setItem(row, 0, year_item)
-                for column in range(1, 7):
-                    item = QTableWidgetItem()
-                    if column >= 4:
-                        item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                    self.yearly_table.setItem(row, column, item)
-        finally:
-            self.yearly_table.blockSignals(False)
-
-    def _insert_yearly_row(self, row: int, year: int) -> None:
-        self.yearly_table.blockSignals(True)
-        try:
-            self.yearly_table.insertRow(row)
-            year_item = QTableWidgetItem(str(year))
-            year_item.setFlags(year_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self.yearly_table.setItem(row, 0, year_item)
-            for column in range(1, 7):
-                item = QTableWidgetItem()
-                if column >= 4:
-                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                self.yearly_table.setItem(row, column, item)
-        finally:
-            self.yearly_table.blockSignals(False)
-
     def _yearly_row_index(self, year: int) -> int:
         for row in range(self.yearly_table.rowCount()):
             if _cell_text(self.yearly_table, row, 0) == str(year):
                 return row
         return -1
 
-    def _set_yearly_amount(self, row: int, column: int, value: int | None) -> None:
-        self.yearly_table.item(row, column).setText(_display_amount(value))
-
-    def _yearly_cell_changed(self, item: QTableWidgetItem) -> None:
-        if self._loading or item.column() not in (1, 2, 3):
-            return
-        self._yearly_dirty = True
-        self._update_yearly_calculated(item.row())
-
-    def _update_yearly_calculated(self, row: int) -> None:
-        values = [
-            _amount(_cell_text(self.yearly_table, row, column)) for column in (1, 2, 3)
-        ]
-        net_worth = (
-            None
-            if any(value is None for value in values)
-            else values[0] + values[1] - values[2]
+    def _build_financial_statement_tab(self) -> None:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        toolbar = QHBoxLayout()
+        self.statement_add_button = QPushButton("Add")
+        self.statement_add_button.setObjectName("primary")
+        self.statement_add_button.clicked.connect(self.add_financial_statement)
+        toolbar.addWidget(self.statement_add_button)
+        self.statement_view_button = QPushButton("View")
+        self.statement_update_button = QPushButton("Update")
+        self.statement_export_button = QPushButton("Export")
+        for button, handler in (
+            (self.statement_view_button, self.view_financial_statements),
+            (self.statement_update_button, self.update_financial_statements),
+            (self.statement_export_button, self.export_financial_statements),
+        ):
+            button.clicked.connect(handler)
+            toolbar.addWidget(button)
+        toolbar.addStretch()
+        layout.addLayout(toolbar)
+        self.statement_table = QTableWidget(0, 1)
+        self.statement_table.setHorizontalHeaderLabels(("Year",))
+        self.statement_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers
         )
-        self.yearly_table.item(row, 4).setText(_display_amount(net_worth))
-        year = int(_cell_text(self.yearly_table, row, 0) or 0)
-        income, expenditure = self._annual_totals(year)
-        self.yearly_table.item(row, 5).setText(_display_amount(income))
-        self.yearly_table.item(row, 6).setText(_display_amount(expenditure))
+        self.statement_table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        self.statement_table.setSelectionMode(
+            QAbstractItemView.SelectionMode.ExtendedSelection
+        )
+        self.statement_table.verticalHeader().setVisible(False)
+        self.statement_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        self.statement_table.itemSelectionChanged.connect(
+            self._statement_selection_changed
+        )
+        layout.addWidget(self.statement_table)
+        self.tabs.addTab(tab, "Financial Statement")
 
-    def _annual_totals(self, year: int) -> tuple[int | None, int | None]:
+    def _selected_statement_years(self) -> list[int]:
+        return sorted(
+            int(self.statement_table.item(index.row(), 0).text())
+            for index in self.statement_table.selectionModel().selectedRows()
+        )
+
+    def _statement_selection_changed(self) -> None:
+        enabled = bool(self._selected_statement_years())
+        for button in (
+            self.statement_view_button,
+            self.statement_update_button,
+            self.statement_export_button,
+        ):
+            button.setEnabled(enabled)
+
+    def reload_financial_statements(self) -> None:
+        selected = set(self._selected_statement_years())
         with self.factory() as session:
-            summary = calculate_yearly_summary(session, year)
-        return (summary.income, summary.expenditure)
+            years = [record.year for record in list_financial_statements(session)]
+        self.statement_table.setRowCount(0)
+        for row, year in enumerate(years):
+            self.statement_table.insertRow(row)
+            item = QTableWidgetItem(str(year))
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.statement_table.setItem(row, 0, item)
+            item.setSelected(year in selected)
+        self._statement_selection_changed()
 
-    def save_yearly(self) -> None:
-        parsed: list[_YearlyRow] = []
-        try:
-            for row in range(self.yearly_table.rowCount()):
-                parsed.append(
-                    _YearlyRow(
-                        int(_cell_text(self.yearly_table, row, 0)),
-                        _parse_amount(_cell_text(self.yearly_table, row, 1)),
-                        _parse_amount(_cell_text(self.yearly_table, row, 2)),
-                        _parse_amount(_cell_text(self.yearly_table, row, 3)),
-                    )
-                )
-        except (ValueError, TypeError) as error:
-            QMessageBox.warning(self, "Yearly log", str(error))
-            return
-        try:
-            with self.factory.begin() as session:
-                for row in parsed:
-                    upsert_annual_snapshot(
-                        session,
-                        AnnualFinanceInput(
-                            row.year,
-                            row.total_asset,
-                            row.portfolio_value,
-                            row.debt,
-                        ),
-                    )
-        except Exception as error:  # noqa: BLE001 - report service/database failures
-            QMessageBox.warning(self, "Yearly log", str(error))
-            return
-        for row in range(self.yearly_table.rowCount()):
-            self._update_yearly_calculated(row)
-        self._yearly_dirty = False
+    def _statement_saved(self) -> None:
+        self.reload()
         self.data_changed.emit()
 
-    def _refresh_yearly_calculations(self, year: int) -> None:
-        if year > _current_year():
-            return
-        first_year = int(_cell_text(self.yearly_table, 0, 0))
-        for missing_year in reversed(range(year, first_year)):
-            self._insert_yearly_row(0, missing_year)
-        row = self._yearly_row_index(year)
-        self._update_yearly_calculated(row)
+    def add_financial_statement(self) -> None:
+        dialog = FinancialStatementEditorDialog(self.factory, parent=self)
+        dialog.data_changed.connect(self._statement_saved)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def view_financial_statements(self) -> None:
+        for year in self._selected_statement_years():
+            if year not in self.statement_windows:
+                self.statement_windows[year] = FinancialStatementViewDialog(
+                    self.factory, year, self
+                )
+            window = self.statement_windows[year]
+            window.reload()
+            window.show()
+            window.raise_()
+            window.activateWindow()
+
+    def update_financial_statements(self) -> None:
+        for year in self._selected_statement_years():
+            dialog = FinancialStatementEditorDialog(self.factory, year, self)
+            dialog.data_changed.connect(self._statement_saved)
+            dialog.exec()
+            dialog.deleteLater()
+
+    def export_financial_statements(self) -> None:
+        exported = []
+        failures = []
+        for year in self._selected_statement_years():
+            try:
+                with self.factory() as session:
+                    report = calculate_financial_statement(session, year)
+                directory = user_downloads_path()
+                directory.mkdir(parents=True, exist_ok=True)
+                destination = directory / f"Financial Statement - {year}.pdf"
+                export_statement_pdf(report, destination)
+                exported.append(str(destination))
+            except Exception as error:  # noqa: BLE001 - report/export boundary
+                failures.append(f"{year}: {error}")
+        if exported:
+            QMessageBox.information(
+                self, "Financial statements", "Exported:\n" + "\n".join(exported)
+            )
+        if failures:
+            QMessageBox.warning(
+                self, "Financial statements", "Export failed:\n" + "\n".join(failures)
+            )
 
 
 class MonthlyChartDialog(QDialog):

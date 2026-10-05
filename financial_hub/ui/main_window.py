@@ -204,7 +204,7 @@ class MainWindow(QMainWindow):
         self.transactions.reload_context()
         self.history.reload()
         self.portfolios.reload()
-        self.personal_finance.reload_yearly()
+        self.personal_finance.reload()
 
     def refresh_prices(self, portfolio_id: int | None) -> None:
         # This window coordinates a dashboard-initiated refresh because updated
@@ -246,9 +246,10 @@ class MainWindow(QMainWindow):
         self.dashboard.refresh_button.setEnabled(True)
 
     def _refresh_complete(self, result: object) -> None:
-        # Refresh both Dashboard & Projection views after the background work succeeds.
+        # Refresh views that depend on portfolio prices after background work succeeds.
         self.dashboard.reload()
         self.projection.reload()
+        self.personal_finance.reload()
         failures = getattr(result, "failed", ())
         if not failures:
             self.statusBar().showMessage("Success", 5000)

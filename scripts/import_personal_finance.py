@@ -21,7 +21,12 @@ from financial_hub.database import (
     session_factory,
 )
 from financial_hub.exceptions import ValidationError
-from financial_hub.models import AnnualFinanceSnapshot, MonthlyFinanceRecord
+from financial_hub.models import FinancialStatement, MonthlyFinanceRecord
+from financial_hub.services.personal_finance import (
+    FinancialStatementInput,
+    FinancialStatementItemInput,
+    create_financial_statement,
+)
 
 DEFAULT_WORKBOOK = Path(
     r"C:\Users\hank8\OneDrive - NTHU\Others\Finance\Personal Finance.xlsx"
@@ -203,18 +208,18 @@ def import_personal_finance_workbook(
         imported_monthly += 1
     for row in workbook_data.annual:
         existing = session.scalar(
-            select(AnnualFinanceSnapshot).where(AnnualFinanceSnapshot.year == row.year)
+            select(FinancialStatement).where(FinancialStatement.year == row.year)
         )
         if existing is not None:
             skipped_annual += 1
             continue
-        session.add(
-            AnnualFinanceSnapshot(
-                year=row.year,
-                total_asset_excluding_investment=row.total_asset_excluding_investment,
-                total_portfolio_value=row.total_portfolio_value,
-                total_debt=row.total_debt,
-            )
+        create_financial_statement(
+            session,
+            FinancialStatementInput(row.year, (
+                FinancialStatementItemInput("asset", "Cash", row.total_asset_excluding_investment),
+                FinancialStatementItemInput("asset", "Investment", row.total_portfolio_value),
+                FinancialStatementItemInput("debt", "Debt", row.total_debt),
+            )),
         )
         imported_annual += 1
     session.flush()

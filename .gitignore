@@ -19,5 +19,6 @@ __pycache__/
 investment.db
 load_csv_to_db.py
 *.db
-screenshot/
 .ruff_cache/
+scripts/
+PLAN.md

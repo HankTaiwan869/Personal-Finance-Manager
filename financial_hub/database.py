@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from .models import Base, Portfolio
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def app_data_dir() -> Path:
@@ -39,17 +39,9 @@ def create_database_engine(path: Path | str | None = None) -> Engine:
 
 
 def initialize_database(engine: Engine) -> bool:
-    """Create or validate the deliberately single-version v1 schema.
+    """Create a fresh version-2 schema or reject databases needing external migration.
 
-    A database with no user tables and ``PRAGMA user_version = 0`` is a fresh
-    database and is initialized in place. Any populated database that is not
-    already the exact v1 shape is rejected. The one-time Personal Finance
-    table addition is performed explicitly with
-    ``python -m scripts.migrate_personal_finance``.
-
-    Returns ``True`` when a new schema was created.  The return value lets the
-    application run its one-time FinMind/legacy bootstrap without making
-    isolated database tests perform network access.
+    Returns True only when a fresh database was initialized.
     """
     current = _schema_user_version(engine)
     tables = set(inspect(engine).get_table_names())
@@ -62,16 +54,11 @@ def initialize_database(engine: Engine) -> bool:
         return True
 
     if current != SCHEMA_VERSION or tables != expected:
-        if current == SCHEMA_VERSION and tables == {
-            "portfolios",
-            "securities",
-            "transactions",
-            "quotes",
-        }:
+        if current == 1:
             raise RuntimeError(
-                "This v1 database is missing the Personal Finance tables. "
-                "Run `python -m scripts.migrate_personal_finance` once, then "
-                "restart the app."
+                "This database uses schema 1. Close the app and run "
+                "`uv run python -m scripts.migrate_personal_finance` once, "
+                "then restart the app. The migration requires the saved 2024 annual record."
             )
         actual = current if current else "0 (unversioned)"
         raise RuntimeError(

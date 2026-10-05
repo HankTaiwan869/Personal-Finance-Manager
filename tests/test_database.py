@@ -40,13 +40,13 @@ def test_foreign_keys_uniqueness_and_positive_quotes(db):
         )
 
 
-def test_fresh_database_uses_simplified_v1_schema(tmp_path):
+def test_fresh_database_uses_statement_v2_schema(tmp_path):
     path = tmp_path / "fresh.sqlite3"
     engine = create_database_engine(path)
     initialize_database(engine)
 
     with sqlite3.connect(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (1,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
         tables = {
             row[0]
             for row in connection.execute(
@@ -54,7 +54,17 @@ def test_fresh_database_uses_simplified_v1_schema(tmp_path):
             )
         }
         assert {"portfolios", "securities", "transactions", "quotes"}.issubset(tables)
-        assert {"schema_meta", "import_runs", "transaction_audit"}.isdisjoint(tables)
+        assert {
+            "financial_statements",
+            "financial_statement_items",
+            "personal_finance_monthly",
+        }.issubset(tables)
+        assert {
+            "schema_meta",
+            "import_runs",
+            "transaction_audit",
+            "personal_finance_annual",
+        }.isdisjoint(tables)
 
         transaction_columns = {
             row[1] for row in connection.execute("PRAGMA table_info(transactions)")
@@ -67,7 +77,7 @@ def test_fresh_database_uses_simplified_v1_schema(tmp_path):
         }
         assert quote_columns["close"].upper().startswith("NUMERIC")
 
-    # Re-opening an already-supported v1 database is a no-op.
+    # Re-opening an already-supported v2 database is a no-op.
     initialize_database(engine)
     engine.dispose()
 

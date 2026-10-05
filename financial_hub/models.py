@@ -145,42 +145,41 @@ class MonthlyFinanceRecord(Base):
     )
 
 
-class AnnualFinanceSnapshot(Base):
-    """The three manually entered annual personal-finance values.
-
-    ``total_asset_excluding_investment`` contains cash and other
-    non-investment assets.  ``total_portfolio_value`` is kept separate so a
-    portfolio price refresh cannot silently change a saved snapshot.
-    """
-
-    __tablename__ = "personal_finance_annual"
+class FinancialStatement(Base):
+    __tablename__ = "financial_statements"
     __table_args__ = (
-        UniqueConstraint("year", name="uq_personal_finance_annual_year"),
-        CheckConstraint(
-            "year BETWEEN 1 AND 9999", name="ck_personal_finance_annual_year"
-        ),
-        CheckConstraint(
-            "total_asset_excluding_investment IS NULL OR total_asset_excluding_investment >= 0",
-            name="ck_personal_finance_assets_nonnegative",
-        ),
-        CheckConstraint(
-            "total_portfolio_value IS NULL OR total_portfolio_value >= 0",
-            name="ck_personal_finance_portfolio_nonnegative",
-        ),
-        CheckConstraint(
-            "total_debt IS NULL OR total_debt >= 0",
-            name="ck_personal_finance_debt_nonnegative",
-        ),
+        UniqueConstraint("year", name="uq_financial_statement_year"),
+        CheckConstraint("year BETWEEN 1 AND 9999", name="ck_financial_statement_year"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     year: Mapped[int] = mapped_column(Integer, nullable=False)
-    total_asset_excluding_investment: Mapped[int | None] = mapped_column(Integer)
-    total_portfolio_value: Mapped[int | None] = mapped_column(Integer)
-    total_debt: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+    items: Mapped[list[FinancialStatementItem]] = relationship(
+        back_populates="statement",
+        cascade="all, delete-orphan",
+        order_by="FinancialStatementItem.id",
+    )
+
+
+class FinancialStatementItem(Base):
+    __tablename__ = "financial_statement_items"
+    __table_args__ = (
+        CheckConstraint("category IN ('asset', 'debt')", name="ck_statement_category"),
+        CheckConstraint("amount IS NULL OR amount >= 0", name="ck_statement_amount"),
+        UniqueConstraint("statement_id", "category", "name", name="uq_statement_item"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    statement_id: Mapped[int] = mapped_column(
+        ForeignKey("financial_statements.id"), nullable=False
+    )
+    category: Mapped[str] = mapped_column(String(16), nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    amount: Mapped[int | None] = mapped_column(Integer)
+    statement: Mapped[FinancialStatement] = relationship(back_populates="items")

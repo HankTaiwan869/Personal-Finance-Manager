@@ -20,7 +20,8 @@ The main application views are shown below.
 - Calculate market value, profit, dividend income, annual/monthly IRR.
 - Visualize future portfolio projections with adjustable expected returns.
 - Search, sort, edit, and delete transaction history.
-- Record monthly income, spending, annual asset, investment, debt, and net-worth.
+- Record monthly income and spending, view a read-only yearly summary, and maintain yearly financial statements with named assets and debts.
+- View and export selected financial statements to PDF in your Downloads directory.
 - Back up the live SQLite database and import from Excel or SQLite cash-flow records.
 
 
@@ -85,6 +86,31 @@ Application data is stored in the operating system's standard per-user data dire
 Windows: %LOCALAPPDATA%\IRRCalculator\financial-hub.sqlite3
 Linux: ~/.local/share/IRRCalculator/financial-hub.sqlite3
 ```
+
+## Personal Finance statements
+
+The app uses database schema 2. For an existing schema-1 database, close the app
+and run the one-off conversion before restarting:
+
+```powershell
+uv run python -m scripts.migrate_personal_finance
+```
+
+Use `--database PATH` and optionally `--backup PATH` to specify locations. The
+script creates a backup and migrates only the saved 2024 annual record, mapping
+Assets to Cash and preserving saved Investment and Debt, including blanks.
+It creates no 2025/2026 statements and leaves monthly and portfolio data intact.
+If the saved 2024 record is missing, it reports that without changing the database.
+
+**Yearly Summary** is read-only. Its current-year Investment follows stored
+portfolio prices; saved statements change only when you save their editor.
+**Update investment values** explicitly fills today's portfolio value in an
+Update editor, including for a historical statement.
+
+Select one or more rows in **Financial Statement** to View, Update, or Export.
+Export writes `Financial Statement - YEAR.pdf` directly to the Downloads path
+provided by `platformdirs.user_downloads_path()`, replacing that year's generated
+PDF on re-export.
 
 ## Testing
 
