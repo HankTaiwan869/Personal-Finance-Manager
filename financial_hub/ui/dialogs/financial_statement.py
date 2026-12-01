@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
-from PyQt6.QtCore import QFile, QIODeviceBase, QMarginsF, Qt, pyqtSignal
+from PyQt6.QtCore import QFile, QIODeviceBase, QMarginsF, Qt, QThreadPool, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
     QFont,
@@ -36,6 +36,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from ...credentials import get_finmind_token
+from ...providers import FinMindProvider
 from ...services.personal_finance import (
     FinancialStatementInput,
     FinancialStatementItemInput,
@@ -44,9 +46,11 @@ from ...services.personal_finance import (
     create_financial_statement,
     current_investment_value,
     get_financial_statement,
+    refresh_statement_investment_value,
     update_financial_statement,
 )
 from ..theme import COLORS
+from ..workers import FunctionWorker
 
 
 def _current_year() -> int:
@@ -60,10 +64,19 @@ def _amount_text(value: int | None) -> str:
 class FinancialStatementEditorDialog(QDialog):
     data_changed = pyqtSignal()
 
-    def __init__(self, session_factory, year: int | None = None, parent=None) -> None:
+    def __init__(
+        self,
+        session_factory,
+        year: int | None = None,
+        parent=None,
+        *,
+        rollover_year: int | None = None,
+        worker_pool: QThreadPool | None = None,
+    ) -> None:
         super().__init__(parent)
         self.factory = session_factory
         self.update_mode = year is not None
+        self._worker_pool = worker_pool or QThreadPool.globalInstance()
         self.setWindowTitle(
             "Update Financial Statement"
             if self.update_mode
@@ -76,11 +89,11 @@ class FinancialStatementEditorDialog(QDialog):
         self.year_selector = QSpinBox()
         self.year_selector.setRange(1, 9999)
         self.year_selector.setKeyboardTracking(False)
-        self.year_selector.setValue(_current_year() if year is None else year)
-        self.year_selector.setEnabled(not self.update_mode)
+        self.year_selector.setValue(year or rollover_year or _current_year())
+        self.year_selector.setEnabled(not self.update_mode and rollover_year is None)
         controls.addWidget(self.year_selector)
         controls.addStretch()
-        if self.update_mode:
+        if self.update_mode or rollover_year is not None:
             self.investment_update_button = QPushButton("Update investment values")
             self.investment_update_button.clicked.connect(self.update_investment_values)
             controls.addWidget(self.investment_update_button)
@@ -161,12 +174,36 @@ class FinancialStatementEditorDialog(QDialog):
         self.assets_table.item(1, 1).setText(_amount_text(value))
 
     def update_investment_values(self) -> None:
-        try:
-            with self.factory() as session:
-                value = current_investment_value(session)
-            self.assets_table.item(1, 1).setText(_amount_text(value))
-        except Exception as error:  # noqa: BLE001 - service boundary
-            QMessageBox.warning(self, "Financial statement", str(error))
+        today = datetime.now().astimezone().date()
+        year = self.year_selector.value()
+        if year > today.year:
+            self._investment_refresh_error("The statement year has not started.")
+            return
+        as_of = min(today, date(year, 12, 31))
+        self.investment_update_button.setEnabled(False)
+        self.investment_update_button.setText("Fetching investment value…")
+        self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(False)
+        factory = self.factory
+        worker = FunctionWorker(
+            lambda: refresh_statement_investment_value(
+                factory, FinMindProvider(get_finmind_token()), as_of
+            )
+        )
+        worker.signals.result.connect(self._investment_refreshed)
+        worker.signals.error.connect(self._investment_refresh_error)
+        worker.signals.finished.connect(self._investment_refresh_finished)
+        self._worker_pool.start(worker)
+
+    def _investment_refreshed(self, value: int) -> None:
+        self.assets_table.item(1, 1).setText(_amount_text(value))
+
+    def _investment_refresh_error(self, message: str) -> None:
+        QMessageBox.warning(self, "Financial statement", message)
+
+    def _investment_refresh_finished(self) -> None:
+        self.investment_update_button.setText("Update investment values")
+        self.investment_update_button.setEnabled(True)
+        self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(True)
 
     def save(self) -> None:
         items = []

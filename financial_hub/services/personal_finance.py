@@ -4,15 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, selectinload, sessionmaker
 
-from ..exceptions import ValidationError
+from ..exceptions import ProviderError, ValidationError
 from ..models import FinancialStatement, FinancialStatementItem, MonthlyFinanceRecord
+from ..providers.base import SecuritiesProvider
 from .analytics import portfolio_summary
+from .quotes import refresh_security_quotes
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,12 +269,48 @@ def list_financial_statements(session: Session) -> list[FinancialStatement]:
 
 
 def current_investment_value(session: Session) -> int | None:
-    value = portfolio_summary(session, datetime.now().astimezone().date()).total_assets
+    return _investment_value(session, datetime.now().astimezone().date())
+
+
+def _investment_value(session: Session, as_of: date) -> int | None:
+    value = portfolio_summary(session, as_of).total_assets
     return (
         None
         if value is None
         else int(value.quantize(Decimal(1), rounding=ROUND_HALF_UP))
     )
+
+
+def refresh_statement_investment_value(
+    factory: sessionmaker[Session],
+    provider: SecuritiesProvider,
+    as_of: date,
+) -> int:
+    with factory() as session:
+        securities = [
+            (position.security_id, position.symbol)
+            for position in portfolio_summary(session, as_of).positions
+            if position.shares
+        ]
+    result = refresh_security_quotes(
+        factory,
+        provider,
+        datetime.now().astimezone().date(),
+        securities,
+        end_date=as_of,
+    )
+    if result.failed:
+        failures = "\n".join(f"{symbol}: {reason}" for symbol, reason in result.failed)
+        raise ProviderError(
+            f"Could not price holdings as of {as_of.isoformat()}.\n{failures}"
+        )
+    with factory() as session:
+        value = _investment_value(session, as_of)
+    if value is None:
+        raise ProviderError(
+            f"Some holdings could not be priced as of {as_of.isoformat()}."
+        )
+    return value
 
 
 def _known_total(items: Iterable[FinancialStatementItemInput]) -> int | None:

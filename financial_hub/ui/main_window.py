@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime
+from hashlib import sha256
+from pathlib import Path
 
-from PyQt6.QtCore import QThreadPool, QTimer
+from PyQt6.QtCore import QSettings, QThreadPool, QTimer
 from PyQt6.QtWidgets import (
+    QDialogButtonBox,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -18,6 +21,8 @@ from PyQt6.QtWidgets import (
 from .. import __version__
 from ..credentials import get_finmind_token
 from ..providers import FinMindProvider
+from ..services.analytics import portfolio_summary
+from ..services.personal_finance import get_financial_statement, list_monthly_records
 from ..services.quotes import refresh_prices
 from .views import (
     DashboardView,
@@ -53,6 +58,7 @@ class MainWindow(QMainWindow):
         self._worker_pool = QThreadPool(self)
         self.pool = self._worker_pool
         self._bootstrap = bootstrap
+        self._year_end_prompt_checked = False
         self._closing = False
         self._close_timer = QTimer(self)
         self._close_timer.setInterval(50)
@@ -111,7 +117,9 @@ class MainWindow(QMainWindow):
         self.history = HistoryView(self.factory)
         self.portfolios = PortfoliosView(self.factory)
         self.settings = SettingsView(self.factory)
-        self.personal_finance = PersonalFinanceView(self.factory)
+        self.personal_finance = PersonalFinanceView(
+            self.factory, worker_pool=self._worker_pool
+        )
         self.settings.pool = self._worker_pool
         for page in (
             self.dashboard,
@@ -164,6 +172,53 @@ class MainWindow(QMainWindow):
         super().showEvent(event)
         if self._bootstrap is not None and not self._closing:
             self._bootstrap_timer.start(0)
+        if not self._year_end_prompt_checked and not self._closing:
+            self._year_end_prompt_checked = True
+            QTimer.singleShot(0, self._prompt_year_end_statement)
+
+    def _prompt_year_end_statement(self) -> None:
+        if self._closing:
+            return
+        year = datetime.now().astimezone().year - 1
+        cutoff = date(year, 12, 31)
+        settings = QSettings()
+        with self.factory() as session:
+            database = Path(session.get_bind().url.database).resolve()
+            database_key = sha256(str(database).encode()).hexdigest()
+            key = f"yearEndStatement/{database_key}/{year}"
+            if settings.value(key, False, type=bool):
+                return
+            if not (
+                get_financial_statement(session, year)
+                or list_monthly_records(session, year)
+                or any(
+                    position.shares
+                    for position in portfolio_summary(session, cutoff).positions
+                )
+            ):
+                return
+        prompt = QMessageBox(self)
+        prompt.setWindowTitle(f"Finish {year} Financial Statement")
+        prompt.setText(
+            f"Open your {year} statement and fill in the investment value as of December 31?"
+        )
+        prompt.setStandardButtons(
+            QMessageBox.StandardButton.Yes
+            | QMessageBox.StandardButton.No
+            | QMessageBox.StandardButton.Cancel
+        )
+        prompt.setDefaultButton(QMessageBox.StandardButton.Yes)
+        button_box = prompt.findChild(QDialogButtonBox)
+        if button_box is not None:
+            button_box.setCenterButtons(True)
+        choice = QMessageBox.StandardButton(prompt.exec())
+        if choice == QMessageBox.StandardButton.Yes:
+            self.show_page(self.PAGE_NAMES.index("Personal Finance"))
+            if not self.personal_finance.finish_financial_statement(year):
+                return
+        elif choice != QMessageBox.StandardButton.No:
+            return
+        settings.setValue(key, True)
 
     def _start_bootstrap(self) -> None:
         if self._bootstrap is not None and not self._closing:

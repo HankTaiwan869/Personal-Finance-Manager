@@ -6,7 +6,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from platformdirs import user_downloads_path
-from PyQt6.QtCore import Qt, QUrl, pyqtSignal
+from PyQt6.QtCore import Qt, QThreadPool, QTimer, QUrl, pyqtSignal
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
 from ...services.personal_finance import (
     MonthlyFinanceInput,
     calculate_financial_statement,
+    get_financial_statement,
     list_financial_statements,
     list_monthly_records,
     list_yearly_finance_rows,
@@ -116,9 +117,12 @@ class PersonalFinanceView(QWidget):
 
     data_changed = pyqtSignal()
 
-    def __init__(self, session_factory, parent=None) -> None:
+    def __init__(
+        self, session_factory, parent=None, *, worker_pool: QThreadPool | None = None
+    ) -> None:
         super().__init__(parent)
         self.factory = session_factory
+        self._worker_pool = worker_pool
         self._loading = False
         self._monthly_dirty = False
         self._monthly_loaded_year = _current_year()
@@ -527,10 +531,32 @@ class PersonalFinanceView(QWidget):
         self.data_changed.emit()
 
     def add_financial_statement(self) -> None:
-        dialog = FinancialStatementEditorDialog(self.factory, parent=self)
+        self._edit_financial_statement()
+
+    def finish_financial_statement(self, year: int) -> bool:
+        self.tabs.setCurrentWidget(self.statement_table.parentWidget())
+        with self.factory() as session:
+            exists = get_financial_statement(session, year) is not None
+        return self._edit_financial_statement(
+            year if exists else None, rollover_year=year
+        )
+
+    def _edit_financial_statement(
+        self, year: int | None = None, *, rollover_year: int | None = None
+    ) -> bool:
+        dialog = FinancialStatementEditorDialog(
+            self.factory,
+            year,
+            self,
+            rollover_year=rollover_year,
+            worker_pool=self._worker_pool,
+        )
         dialog.data_changed.connect(self._statement_saved)
-        dialog.exec()
+        if rollover_year is not None:
+            QTimer.singleShot(0, dialog.update_investment_values)
+        saved = dialog.exec() == QDialog.DialogCode.Accepted
         dialog.deleteLater()
+        return saved
 
     def view_financial_statements(self) -> None:
         for year in self._selected_statement_years():
@@ -546,10 +572,7 @@ class PersonalFinanceView(QWidget):
 
     def update_financial_statements(self) -> None:
         for year in self._selected_statement_years():
-            dialog = FinancialStatementEditorDialog(self.factory, year, self)
-            dialog.data_changed.connect(self._statement_saved)
-            dialog.exec()
-            dialog.deleteLater()
+            self._edit_financial_statement(year)
 
     def export_financial_statements(self) -> None:
         exported = []

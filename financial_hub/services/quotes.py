@@ -73,20 +73,40 @@ def refresh_prices(
             ).where(Portfolio.archived_at.is_(None))
         else:
             query = query.where(Transaction.portfolio_id == portfolio_id)
-        securities = list(session.scalars(query.distinct().order_by(Security.symbol)))
+        securities = [
+            (security.id, security.symbol)
+            for security in session.scalars(query.distinct().order_by(Security.symbol))
+        ]
+    return refresh_security_quotes(factory, provider, cycle_date, securities)
+
+
+def refresh_security_quotes(
+    factory: sessionmaker[Session],
+    provider: SecuritiesProvider,
+    cycle_date: date,
+    securities: list[tuple[int, str]],
+    *,
+    end_date: date | None = None,
+) -> RefreshResult:
     refreshed: list[str] = []
     failed: list[tuple[str, str]] = []
-    for security in securities:
+    for security_id, symbol in securities:
         try:
-            quote = provider.latest_quote(
-                security.symbol, cycle_date - timedelta(days=10)
-            )
+            if end_date is None:
+                quote = provider.latest_quote(symbol, cycle_date - timedelta(days=10))
+            else:
+                start_date = end_date - timedelta(days=30)
+                quote = provider.latest_quote(symbol, start_date, end_date=end_date)
+                if not start_date <= quote.market_date <= end_date:
+                    raise ProviderError(
+                        "The close is outside the requested date range."
+                    )
             close = _decimal_close(quote.close)
             with factory.begin() as session:
                 statement = (
                     insert(Quote)
                     .values(
-                        security_id=security.id,
+                        security_id=security_id,
                         market_date=quote.market_date,
                         refresh_cycle_date=cycle_date,
                         close=close,
@@ -104,7 +124,7 @@ def refresh_prices(
                     )
                 )
                 session.execute(statement)
-            refreshed.append(security.symbol)
+            refreshed.append(symbol)
         except Exception as error:  # noqa: BLE001 - isolate provider failures per symbol
-            failed.append((security.symbol, str(error)))
+            failed.append((symbol, str(error)))
     return RefreshResult(tuple(refreshed), tuple(failed))

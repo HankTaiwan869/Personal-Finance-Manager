@@ -1,12 +1,22 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 
+import httpx
 import pytest
 from openpyxl import Workbook
 from sqlalchemy import select
 
-from financial_hub.models import FinancialStatementItem, MonthlyFinanceRecord
+from financial_hub.exceptions import ProviderError
+from financial_hub.models import (
+    FinancialStatementItem,
+    MonthlyFinanceRecord,
+    Quote,
+    Security,
+    Transaction,
+)
+from financial_hub.providers.finmind import FinMindProvider
 from financial_hub.services.personal_finance import (
     FinancialStatementInput,
     FinancialStatementItemInput,
@@ -18,6 +28,7 @@ from financial_hub.services.personal_finance import (
     create_financial_statement,
     get_financial_statement,
     list_yearly_finance_rows,
+    refresh_statement_investment_value,
     update_financial_statement,
     upsert_monthly_record,
 )
@@ -246,6 +257,55 @@ def test_live_investment_uses_today_and_dashboard_rounding_without_saving(
     )
     with factory() as session:
         assert personal_finance.current_investment_value(session) is None
+
+
+def test_statement_refresh_prices_only_holdings_at_the_cutoff_and_saves_quotes(db):
+    _engine, factory, (portfolio_id, security_id) = db
+    cutoff = date(2025, 12, 31)
+    with factory.begin() as session:
+        january_security = Security(symbol="0050")
+        session.add(january_security)
+        session.flush()
+        for held_security, day in (
+            (security_id, cutoff),
+            (security_id, date(2026, 1, 5)),
+            (january_security.id, date(2026, 1, 5)),
+        ):
+            session.add(
+                Transaction(
+                    portfolio_id=portfolio_id,
+                    security_id=held_security,
+                    kind="BUY",
+                    trade_date=day,
+                    shares_delta=10,
+                    amount=-15_500,
+                )
+            )
+        create_financial_statement(session, statement_input(2025))
+
+    def quotes(request):
+        assert request.url.params["data_id"] == "2330"
+        assert request.url.params["end_date"] == "2025-12-31"
+        return httpx.Response(
+            200,
+            json={"status": 200, "data": [{"date": "2025-12-31", "close": 1550}]},
+        )
+
+    provider = FinMindProvider("", transport=httpx.MockTransport(quotes))
+    assert refresh_statement_investment_value(factory, provider, cutoff) == 15_500
+    with factory() as session:
+        quote = session.scalars(select(Quote)).one()
+        assert (quote.market_date, quote.close) == (cutoff, Decimal(1550))
+        assert get_financial_statement(session, 2025).items[1].amount == 2000
+
+    unavailable = FinMindProvider(
+        "",
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"status": 200, "data": []})
+        ),
+    )
+    with pytest.raises(ProviderError, match="2330"):
+        refresh_statement_investment_value(factory, unavailable, cutoff)
 
 
 @pytest.mark.parametrize(

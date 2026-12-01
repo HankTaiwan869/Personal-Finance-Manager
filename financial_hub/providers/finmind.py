@@ -81,16 +81,20 @@ class FinMindProvider:
             )
         return tuple(result)
 
-    def latest_quote(self, symbol: str, start_date: date) -> DailyQuote:
-        records = self._request(
-            {
-                "dataset": "TaiwanStockPrice",
-                "data_id": symbol,
-                "start_date": start_date.isoformat(),
-            }
-        )
+    def latest_quote(
+        self, symbol: str, start_date: date, *, end_date: date | None = None
+    ) -> DailyQuote:
+        params = {
+            "dataset": "TaiwanStockPrice",
+            "data_id": symbol,
+            "start_date": start_date.isoformat(),
+        }
+        if end_date is not None:
+            params["end_date"] = end_date.isoformat()
+        records = self._request(params)
         if not records:
             raise ProviderError(f"No daily price is available for {symbol}.")
+        latest = None
         for item in reversed(records):
             try:
                 raw_close = Decimal(str(item["close"]))
@@ -102,6 +106,18 @@ class FinMindProvider:
                 raise ProviderError(
                     f"FinMind returned a malformed quote for {symbol}."
                 ) from error
-            if close > 0:
+            if close <= 0:
+                continue
+            if end_date is None:
                 return DailyQuote(symbol, market_date, close)
+            if start_date <= market_date <= end_date and (
+                latest is None or market_date > latest.market_date
+            ):
+                latest = DailyQuote(symbol, market_date, close)
+        if latest is not None:
+            return latest
+        if end_date is not None:
+            raise ProviderError(
+                f"No positive close for {symbol} from {start_date} through {end_date}."
+            )
         raise ProviderError(f"FinMind returned no positive price for {symbol}.")

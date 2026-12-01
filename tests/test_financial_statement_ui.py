@@ -1,7 +1,8 @@
-from datetime import datetime
+from datetime import date, datetime
 from unittest.mock import patch
 
-from PyQt6.QtCore import QItemSelectionModel, Qt
+import pytest
+from PyQt6.QtCore import QItemSelectionModel, QSettings, Qt
 from PyQt6.QtWidgets import QMessageBox
 
 from financial_hub.services.personal_finance import (
@@ -21,6 +22,7 @@ from financial_hub.ui.dialogs.financial_statement import (
     build_statement_document,
     export_statement_pdf,
 )
+from financial_hub.ui.main_window import MainWindow
 from financial_hub.ui.views.personal_finance import PersonalFinanceView
 
 
@@ -102,34 +104,129 @@ def test_add_custom_items_save_and_duplicate_year_rejected(qtbot, db):
     assert duplicate.result() == 0
 
 
-def test_update_preserves_saved_investment_until_explicit_action_and_save(qtbot, db):
+@pytest.mark.parametrize("historical", [True, False])
+def test_update_preserves_saved_investment_until_explicit_action_and_save(
+    qtbot, db, monkeypatch, historical
+):
     _engine, factory, _ids = db
+    today = datetime.now().astimezone().date()
+    year = today.year - 1 if historical else today.year
+    cutoff = date(year, 12, 31) if historical else today
     with factory.begin() as session:
-        create_financial_statement(session, statement_input(2024))
+        create_financial_statement(session, statement_input(year))
+    monkeypatch.setattr(
+        "financial_hub.ui.dialogs.financial_statement.get_finmind_token", lambda: ""
+    )
     with patch(
-        "financial_hub.ui.dialogs.financial_statement.current_investment_value",
+        "financial_hub.ui.dialogs.financial_statement.refresh_statement_investment_value",
         return_value=9999,
-    ) as live:
-        dialog = FinancialStatementEditorDialog(factory, 2024)
+    ) as refresh:
+        dialog = FinancialStatementEditorDialog(factory, year)
         qtbot.addWidget(dialog)
         assert not dialog.year_selector.isEnabled()
         assert dialog.assets_table.item(1, 1).text() == "800"
-        live.assert_not_called()
+        refresh.assert_not_called()
         dialog.investment_update_button.click()
+        qtbot.waitUntil(dialog.investment_update_button.isEnabled)
         assert dialog.assets_table.item(1, 1).text() == "9,999"
+        assert refresh.call_args.args[-1] == cutoff
         dialog.reject()
         with factory() as session:
-            assert get_financial_statement(session, 2024).items[1].amount == 800
-        saved = FinancialStatementEditorDialog(factory, 2024)
+            assert get_financial_statement(session, year).items[1].amount == 800
+        saved = FinancialStatementEditorDialog(factory, year)
         qtbot.addWidget(saved)
         saved.investment_update_button.click()
+        qtbot.waitUntil(saved.investment_update_button.isEnabled)
         saved.assets_table.item(0, 1).setText("600")
         saved.debts_table.item(0, 0).setText("Renamed loan")
         saved.save()
     with factory() as session:
-        report = calculate_financial_statement(session, 2024)
+        report = calculate_financial_statement(session, year)
         assert report.total_assets == 10599
         assert report.items[-1].name == "Renamed loan"
+
+
+@pytest.mark.parametrize(
+    ("existing", "save"), [(True, True), (False, True), (True, False)]
+)
+def test_year_end_prompt_opens_statement_and_remembers_save_or_skip(
+    qtbot, db, tmp_path, monkeypatch, existing, save
+):
+    class JanuaryClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2027, 1, 10, 12).astimezone(tz)
+
+    _engine, factory, _ids = db
+    with factory.begin() as session:
+        if existing:
+            create_financial_statement(session, statement_input(2026))
+        else:
+            upsert_monthly_record(session, MonthlyFinanceInput(2026, 12, income=100))
+    for module in ("main_window", "dialogs.financial_statement"):
+        monkeypatch.setattr(f"financial_hub.ui.{module}.datetime", JanuaryClock)
+    monkeypatch.setattr(
+        "financial_hub.ui.main_window.QSettings",
+        lambda: QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat),
+    )
+    monkeypatch.setattr(
+        "financial_hub.ui.dialogs.financial_statement.get_finmind_token", lambda: ""
+    )
+
+    def launch():
+        window = MainWindow(factory)
+        qtbot.addWidget(window)
+        window.show()
+        return window
+
+    def edit(dialog):
+        assert (
+            dialog.parent().tabs.tabText(dialog.parent().tabs.currentIndex())
+            == "Financial Statement"
+        )
+        assert dialog.year_selector.value() == 2026
+        assert dialog.update_mode == existing
+        qtbot.waitUntil(lambda: dialog.assets_table.item(1, 1).text() == "1,550")
+        if save:
+            dialog.save()
+        else:
+            dialog.reject()
+        return dialog.result()
+
+    with (
+        patch.object(
+            QMessageBox,
+            "exec",
+            autospec=True,
+            side_effect=[
+                int(QMessageBox.StandardButton.Yes),
+                int(QMessageBox.StandardButton.No),
+                int(QMessageBox.StandardButton.No),
+            ],
+        ) as prompt,
+        patch.object(FinancialStatementEditorDialog, "exec", edit),
+        patch(
+            "financial_hub.ui.dialogs.financial_statement.refresh_statement_investment_value",
+            return_value=1550,
+        ) as refresh,
+    ):
+        window = launch()
+        qtbot.waitUntil(lambda: window.title.text() == "Personal Finance")
+        assert prompt.call_count == 1
+        assert refresh.call_args.args[-1] == date(2026, 12, 31)
+        window.close()
+        prompt.reset_mock()
+        launch()
+        qtbot.wait(10)
+        assert prompt.call_count == (0 if save else 1)
+        prompt.reset_mock()
+        launch()
+        qtbot.wait(10)
+        prompt.assert_not_called()
+
+    with factory() as session:
+        record = get_financial_statement(session, 2026)
+        assert record.items[1].amount == (1550 if save else 800)
 
 
 def test_view_is_read_only_reuses_windows_and_refreshes_saved_data(qtbot, db):
