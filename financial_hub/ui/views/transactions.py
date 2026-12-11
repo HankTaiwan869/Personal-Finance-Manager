@@ -68,7 +68,7 @@ class TransactionsView(QScrollArea):
         self.shares = self._number()
         self.amount = self._number()
         form.addRow("Shares", self.shares)
-        form.addRow("Amount", self.amount)
+        form.addRow("Amount ($)", self.amount)
         self.help = QLabel()
         self.help.setWordWrap(True)
         self.help.setObjectName("muted")
@@ -137,13 +137,13 @@ class TransactionsView(QScrollArea):
         dividend = kind is TransactionKind.DIVIDEND
         opening = kind is TransactionKind.OPENING_POSITION
         self.help.setText(
-            "A reinvested dividend adds shares with zero owner cash flow and does not count as dividend income."
+            "Enter shares (acquired with the reinvested dividends)."
             if reinvested
-            else "A position reconciliation adds legacy shares with zero owner cash flow and does not establish a cost basis."
+            else "Enter shares (that accounts for all legacy cash flows with no corresponding shares)."
             if reconciliation
-            else "Enter the paid dividend amount; it is included in total dividend income."
+            else "Enter amount (of paid dividends)."
             if dividend
-            else "Enter the existing shares and their initial or deemed investment amount."
+            else "Enter the existing shares and their initial investment amount."
             if opening
             else "Enter shares and amount."
         )
